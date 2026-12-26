@@ -276,9 +276,10 @@ def fetch_consumption_forecast(
 
     consumption_list = TotalConsumptionList(logger)
     for event in all_consumption_events:
-        event_datetime = datetime.fromisoformat(event["BeginDate"]).replace(
-            tzinfo=ZoneInfo("America/New_York")
-        )
+        # The two 01:00 forecasts at the end of DST differ only by offset.
+        event_datetime = datetime.fromisoformat(event["BeginDate"])
+        if event_datetime.tzinfo is None:
+            event_datetime = event_datetime.replace(tzinfo=ZoneInfo("America/New_York"))
         consumption_list.append(
             zoneKey=zone_key,
             datetime=event_datetime,

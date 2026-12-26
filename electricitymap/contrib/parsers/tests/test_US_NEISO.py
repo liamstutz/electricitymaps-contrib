@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -68,6 +68,25 @@ def test_fetch_consumption_forecast(requests_mock, session, snapshot):
         zone_key=ZoneKey("US-NE-ISNE"),
         session=session,
     )
+
+
+def test_consumption_forecast_preserves_both_fall_back_hours(requests_mock, session):
+    forecast = [
+        {"BeginDate": "2025-11-02T01:00:00.000-04:00", "Mw": 10500},
+        {"BeginDate": "2025-11-02T01:00:00.000-05:00", "Mw": 10200},
+    ]
+    requests_mock.register_uri(
+        POST,
+        "https://www.iso-ne.com/ws/wsclient",
+        json=[{"data": {"forecast": forecast}}],
+    )
+
+    events = fetch_consumption_forecast(session=session)
+
+    assert [(e["datetime"].astimezone(UTC), e["consumption"]) for e in events] == [
+        (datetime(2025, 11, 2, 5, tzinfo=UTC), 10500),
+        (datetime(2025, 11, 2, 6, tzinfo=UTC), 10200),
+    ]
 
 
 def test_fetch_wind_solar_forecasts(requests_mock, session, snapshot):
