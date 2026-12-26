@@ -44,6 +44,7 @@ REALTIME_PRICE_URL = (
 GENERATION_URL = f"{US_PROXY}/chart-api/gen-mix/asFile?{HOST_PARAMETER}"
 
 EXCHANGE_URL = f"{US_PROXY}/chart-api/interchange-trend/asFile?{HOST_PARAMETER}"
+HISTORICAL_EXCHANGE_START = datetime(2014, 3, 1, tzinfo=UTC)
 HISTORICAL_EXCHANGE_URL = (
     f"{US_PROXY}/file-browser-api/download/historical-tie-flow?{HOST_PARAMETER}&path="
 )
@@ -374,20 +375,32 @@ def fetch_historical_exchange(
 ) -> list[dict[str, Any]]:
     if target_datetime is None:
         return []
-    filename = target_datetime.strftime("TieFlows_%b%Y.csv")
-    file_url = f"{US_PROXY}/file-browser-api/download/historical-tie-flow?{HOST_PARAMETER}&path={filename}"
+    target_datetime = target_datetime.astimezone(UTC)
+    start = max(target_datetime - timedelta(days=1), HISTORICAL_EXCHANGE_START)
 
-    data = get_data(file_url, session)
-    # The monthly files for recent months can still be empty
-    if data.empty:
+    # A daily refetch can span two monthly files, including at midnight UTC.
+    months = [start]
+    if start.month != target_datetime.month:
+        months.append(target_datetime)
+
+    frames = []
+    for month in months:
+        filename = month.strftime("TieFlows_%b%Y.csv")
+        data = get_data(HISTORICAL_EXCHANGE_URL + filename, session)
+        # Recent months can still be empty.
+        if data.empty:
+            continue
+        data["GMTTIME"] = pd.to_datetime(data["GMTTIME"], utc=True)
+        rows = data.loc[data["GMTTIME"].between(start, target_datetime)]
+        if not rows.empty:
+            frames.append(rows)
+
+    if not frames:
         return []
-
-    data["GMTTIME"] = pd.to_datetime(data["GMTTIME"], utc=True)
-    data = data.loc[
-        (data["GMTTIME"] >= target_datetime - timedelta(days=1))
-        & (data["GMTTIME"] <= target_datetime)
-    ]
-    data = data.set_index("GMTTIME")
+    data = pd.concat(frames).set_index("GMTTIME")
+    if len(frames) > 1:
+        # Count a timestamp shared by adjacent files only once.
+        data = data.loc[~data.index.duplicated(keep="last")]
 
     exchanges = format_exchange_data(
         data=data, zone_key1=zone_key1, zone_key2=zone_key2, logger=logger
@@ -439,7 +452,7 @@ def fetch_exchange(
         exchanges = fetch_live_exchange(
             zone_key1, zone_key2, session, target_datetime, logger
         )
-    elif target_datetime < datetime(2014, 3, 1, tzinfo=UTC):
+    elif target_datetime < HISTORICAL_EXCHANGE_START:
         raise NotImplementedError(
             "Exchange data is not available from this source before 03/2014"
         )

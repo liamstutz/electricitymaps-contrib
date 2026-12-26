@@ -134,3 +134,42 @@ def test_fetch_historical_exchange_with_empty_file_returns_no_data():
             target_datetime=datetime(2026, 12, 1, tzinfo=UTC),
         )
     assert result == []
+
+
+def test_historical_exchange_spans_year_boundary():
+    def flows(times, values):
+        data = DataFrame(
+            0.0, index=range(len(times)), columns=list(US_SPP.EXCHANGE_MAPPING)
+        )
+        data["GMTTIME"] = times
+        data["BLKW"] = values
+        return data
+
+    december = flows(
+        [
+            "2024-12-31 00:59",
+            "2024-12-31 01:00",
+            "2024-12-31 23:59",
+            "2025-01-01 00:00",
+        ],
+        [1.0, 2.0, 3.0, 4.0],
+    )
+    january = flows(
+        ["2025-01-01 00:00", "2025-01-01 01:00", "2025-01-01 01:01"],
+        [4.0, 5.0, 6.0],
+    )
+
+    def get_month(url, session):
+        if url.endswith("TieFlows_Dec2024.csv"):
+            return december
+        assert url.endswith("TieFlows_Jan2025.csv")
+        return january
+
+    with patch.object(US_SPP, "get_data", side_effect=get_month):
+        result = US_SPP.fetch_historical_exchange(
+            ZoneKey("US-CENT-SWPP"),
+            ZoneKey("US-SW-PNM"),
+            target_datetime=datetime(2025, 1, 1, 1, tzinfo=UTC),
+        )
+
+    assert [event["netFlow"] for event in result] == [2.0, 3.0, 4.0, 5.0]
