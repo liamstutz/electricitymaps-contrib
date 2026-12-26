@@ -63,11 +63,26 @@ TIMEZONE = ZoneInfo("US/Pacific")
 
 def get_target_url(target_datetime: datetime | None, kind: str) -> str:
     if target_datetime is None:
-        target_datetime = datetime.now(tz=UTC)
         target_url = REAL_TIME_URL_MAPPING[kind]
     else:
         target_url = f"{CAISO_PROXY}/outlook/history/{target_datetime.strftime('%Y%m%d')}/{HISTORICAL_URL_MAPPING[kind]}.csv?host=https://www.caiso.com"
     return target_url
+
+
+def _read_outlook_day(
+    target_datetime: datetime | None, kind: str
+) -> tuple[datetime, pd.DataFrame]:
+    """Read a daily Outlook file and return its Pacific date with the rows."""
+    if target_datetime is not None and target_datetime.tzinfo is not None:
+        target_datetime = target_datetime.astimezone(TIMEZONE)
+    day = (target_datetime or datetime.now(tz=TIMEZONE)).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=TIMEZONE, fold=0
+    )
+    df = pd.read_csv(get_target_url(target_datetime, kind))
+    # A closing midnight belongs to tomorrow, not the opening interval.
+    if len(df) > 1 and df.iloc[-1]["Time"] in ("00:00", "OO:OO"):
+        df = df.iloc[:-1]
+    return day, df
 
 
 @refetch_frequency(timedelta(days=1))
@@ -78,18 +93,7 @@ def fetch_production(
     logger: Logger = getLogger(__name__),
 ) -> list:
     """Requests the last known production mix (in MW) of a given country."""
-    target_url = get_target_url(target_datetime, kind="production")
-
-    if target_datetime is None:
-        target_datetime = datetime.now(tz=TIMEZONE).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-
-    # Get the production from the CSV
-    csv = pd.read_csv(target_url)
-
-    # Filter out last row if timestamp is 00:00
-    df = csv.copy().iloc[:-1] if csv.iloc[-1]["Time"] == "OO:OO" else csv.copy()
+    day, df = _read_outlook_day(target_datetime, "production")
 
     # lower case column names
     df.columns = [col.lower() for col in df.columns]
@@ -98,8 +102,8 @@ def fetch_production(
     for _index, row in df.iterrows():
         production_mix = ProductionMix()
         storage_mix = StorageMix()
-        row_datetime = target_datetime.replace(
-            hour=int(row["time"][:2]), minute=int(row["time"][-2:]), tzinfo=TIMEZONE
+        row_datetime = day.replace(
+            hour=int(row["time"][:2]), minute=int(row["time"][-2:])
         )
 
         for mode in [
@@ -142,25 +146,12 @@ def fetch_consumption(
 ) -> list:
     """Requests the last known production mix (in MW) of a given country."""
 
-    target_url = get_target_url(target_datetime, kind="consumption")
-
-    if target_datetime is None:
-        target_datetime = datetime.now(tz=TIMEZONE).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-
-    # Get the demand from the CSV
-    csv = pd.read_csv(target_url)
-
-    # Filter out last row if timestamp is 00:00
-    df = csv.copy().iloc[:-1] if csv.iloc[-1]["Time"] == "OO:OO" else csv.copy()
+    day, df = _read_outlook_day(target_datetime, "consumption")
 
     all_data_points = TotalConsumptionList(logger)
     for row in df.itertuples():
         consumption = row._3
-        row_datetime = target_datetime.replace(
-            hour=int(row.Time[:2]), minute=int(row.Time[-2:]), tzinfo=TIMEZONE
-        )
+        row_datetime = day.replace(hour=int(row.Time[:2]), minute=int(row.Time[-2:]))
         if not math.isnan(consumption):
             all_data_points.append(
                 zoneKey=zone_key,
@@ -186,19 +177,15 @@ def fetch_exchange(
     # CSV has imports to California as positive.
     # Electricity Map expects A->B to indicate flow to B as positive.
     # So values in CSV can be used as-is.
-    target_url = get_target_url(target_datetime, kind="production")
-    csv = pd.read_csv(target_url)
-    latest_index = len(csv) - 1
+    day, csv = _read_outlook_day(target_datetime, "production")
     daily_data = []
-    for i in range(0, latest_index + 1):
-        h, m = map(int, csv["Time"][i].split(":"))
-        date = datetime.now(tz=TIMEZONE).replace(
-            hour=h, minute=m, second=0, microsecond=0
-        )
+    for row in csv.itertuples():
+        h, m = map(int, row.Time.split(":"))
+        date = day.replace(hour=h, minute=m)
         data = {
             "sortedZoneKeys": sorted_zone_keys,
             "datetime": date,
-            "netFlow": float(csv["Imports"][i]),
+            "netFlow": float(row.Imports),
             "source": "caiso.com",
         }
 
